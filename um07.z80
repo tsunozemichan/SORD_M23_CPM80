@@ -1,0 +1,369 @@
+;;; 
+;;; Universal Monitor for Zilog Z80
+;;;   Copyright (C) 2019,2020,2021 Haruo Asano
+;;;
+
+;	CPU	Z80
+
+;;;
+;;; Memory
+;;;
+
+MEM_OFFSET: EQU 800H
+
+ENTRY:	EQU	040H + MEM_OFFSET		; Entry point
+
+RAM_B:	EQU	000H + MEM_OFFSET
+;WORK_B:	EQU	1BFH + MEM_OFFSET
+STACK:	EQU	C000H + MEM_OFFSET
+
+BUFLEN:	EQU	16
+
+
+;
+; CRTC
+;
+VRAM_TXT_TOP EQU 0F800H
+VRAM_ATR_TOP EQU 0F000H
+CRTC_ADD EQU 0F0H
+CRTC_VAL EQU 0F1H
+
+;	INCLUDE	"config.inc"
+
+;;; Constants
+CR:		EQU	0x0D
+LF:		EQU	0x0A
+BS:		EQU	0x08
+DEL:	EQU	0x7F
+
+;;; 
+;;; ROM area
+;;;
+
+	ORG 0000H
+	DI
+START:
+	LD HL,01000H
+	LD SP,HL ; stack pointer
+	LD HL,800H ; destination address
+	EX DE,HL
+	LD HL,20H ; source address
+	LD BC,800H ; 400H is 1kB
+	LDIR
+	JP MAIN:
+
+MAIN:
+	ORG	000H + MEM_OFFSET
+;	DI
+	JP	CSTART
+
+	ORG	010H + MEM_OFFSET
+	JP	KEY_SCAN_LAP
+
+	ORG	018H + MEM_OFFSET
+	JP	PUTCHAR
+
+	;;
+	;; Entry point
+	;;
+
+	ORG	ENTRY+0		; Cold start
+E_CSTART:
+	JP	CSTART
+	
+	ORG	ENTRY+8		; Warm start
+E_WSTART:
+	JP	WSTART
+
+	ORG	ENTRY+16	; Console output
+E_CONOUT:
+	JP	PUTCHAR
+
+	ORG	ENTRY+24	; (Console) String output
+E_STROUT:
+	JP	STROUT
+
+	ORG	ENTRY+32	; Console input
+E_CONIN:
+	JP	KEY_SCAN_LAP
+
+	ORG	ENTRY+40	; Console status
+E_CONST:
+	JP	CONST
+
+	;;
+	;;
+	;; 
+
+	ORG	70H + MEM_OFFSET
+CSTART:
+	LD	SP,STACK
+
+	CALL    INIT
+
+	LD	B,100
+TL:	
+	XOR	A
+	CALL	PUTCHAR
+	DJNZ	TL
+	
+	;; Opening message
+	LD	HL,OPNMSG
+	CALL STROUT
+
+WSTART:
+	JR	Z,WSTART ; 入力待機ループ
+
+;;;
+;;; Other support routines
+;;;
+
+STROUT:
+	LD	A,(HL)
+	AND	A
+	RET	Z
+	CALL PUTCHAR
+	INC	HL
+	JR	STROUT
+
+CRLF:
+	LD	A,CR
+	CALL	PUTCHAR
+	LD	A,LF
+	JP	 	PUTCHAR
+	RET
+
+;;;
+;;; Messages
+;;;
+	
+OPNMSG:
+	DB	CR,LF,"Boot TEST 01.",CR,LF,00H
+
+;;;
+;;; Console drivers
+;;;
+;;;
+;;;	Z80 SIO Console Driver
+;;; 
+
+INIT:
+
+	LD HL,0F000H
+	LD BC,0800H
+
+	LD B,050H
+	LD DE,0FFFFH
+	LD A,20H
+CLEAR_ALL_LINE:
+	OUT (0D2H),A
+	LD (HL),A
+	INC HL
+	SBC HL,DE
+	JR NZ,CLEAR_ALL_LINE
+
+	LD DE, VRAM_TXT_TOP ; 最初の文字列表示位置(左上隅)
+	LD (CURSOR_LOCATE),DE
+	LD (TOP_VIEW),DE
+	LD DE, 0FFD0H
+	LD (NEED_DO_SCROLL_POINT),DE
+
+	RET
+
+;;;
+;;; SIO Ch.A conin/const/conout w/o interrupt
+;;;
+
+CONST:
+;	IN	A,(SIOAC)
+;	AND	01H
+	RET
+
+
+;
+; CRTC Put Character
+;
+
+;
+; １文字表示サブルーチン
+; A regにアスキーコードが入っている。
+;
+PUTCHAR:
+	AND A
+	JR Z, PUTCHAR_RET
+	LD DE,(CURSOR_LOCATE)
+	CP CR
+	JP Z, DO_CR_2 ; CRの処理
+	CP LF
+	JP Z, DO_LF ; LFの処理
+	CP BS
+	JP Z, DO_BS ; BSの処理
+DO_NORMAL:
+	OUT (0D2H),A ; access to RAM page 1
+	LD (DE),A ; put character
+;
+; 境界を超えたかの判定。FFFFHの次はF800Hになる
+;
+	PUSH AF
+	LD A,D
+	CP 0FFH
+	JR NZ,CURSOR_BOUNDARY_END
+	LD A,E
+	CP 0FFH
+	JR NZ,CURSOR_BOUNDARY_END
+	LD DE, VRAM_TXT_TOP-1 ; 現在のカーソル位置 = F800H - 1 
+CURSOR_BOUNDARY_END:
+	POP AF
+	INC DE
+DO_BS_RETURN: ; CR,LF,BSの処理で戻ってくる
+
+	LD (CURSOR_LOCATE),DE ; 現在のカーソル位置を更新。
+PUTCHAR_RET:
+	RET
+
+
+DO_CR_2:
+	PUSH HL
+	PUSH BC
+	XOR A ; A=0にする
+	LD (CR_NOW_CURSOL_LOCATE),DE ; 現在のカーソル位置保存
+	LD HL,(TOP_VIEW) ; 左上端をロード
+	EX DE,HL
+	SBC HL,DE ; 左上端アドレス - 現在のカーソル位置
+	JR NC,CONTINUE_CR_2 ; オーバーフローしていないなら通常処理
+;
+;   TOP_VIEWがCR_NOW_CURSOL_LOCATEよりも大きいとき。
+;	つまり、スクロール後の処理
+;
+	LD HL,(TOP_VIEW)
+	LD DE,(CR_NOW_CURSOL_LOCATE) ; CRコードが入った時のカーソル位置
+	LD BC,50H ; 画面の桁数(80d)
+	LD (CR_BASE_ADDRESS),HL ; 初期値は左上端アドレス
+CR_2_SCAN_0:
+	LD HL,(CR_BASE_ADDRESS)
+	LD (CR_BASE_ADDRESS_PRE),HL
+	ADD HL,BC ; 50Hづつ足していく
+	LD (CR_BASE_ADDRESS),HL
+	JP NC,CR_2_SCAN_0 	; 越境をチェックしている。
+						; オーバーフローまでループする。
+	LD HL,(CR_BASE_ADDRESS_PRE) ; ループを抜けたときHLはオーバーフロー後の値になっている。
+								; 足し算前の値に戻す
+	; FFFFHを超えた値がいくつかを調べる。
+	; FFFFHまでの値と合わせて、それが1行の桁数50Hを
+	; 超えたならCR後の現在カーソル位置は
+	; その新しい行の先頭アドレスにならなくてはならない。
+	; 
+	LD DE,0FFFFH ; 境界値
+	EX DE,HL
+	SBC HL,DE ; FFFFH - CR_BASE_ADDRESS_PRE = A
+			  ; オーバーフローする一つ前の値でFFFFHを引く
+	LD DE,50H
+	EX DE,HL
+	SBC HL,DE ; 50H - A = X ; Xは境界を越えた数
+	LD DE,0F800H
+	ADD HL,DE ; F800H + X ; この値が境界を含む行の右端のアドレス
+	DEC HL ; -2する
+	DEC HL
+	LD (CR_NEW_ORIGIN),HL ; 新しいCR評価位置になる
+	LD (CR_BASE_ADDRESS),HL
+	LD DE,(CR_NOW_CURSOL_LOCATE) ; CR命令を受けた時のカーソル位置
+
+	;
+	; 現在カーソル位置がF819Hで新しいCR評価位置がF820Hのときに、CR_2_NEW_SCAN_0のループを通ると
+	; +50Hされてしまうので、バイパスする処理。
+	SBC HL,DE
+	JP P,CR_2_BOUNDARY_RETURN
+	LD HL,(CR_NEW_ORIGIN)
+
+	LD BC,50H
+CR_2_NEW_SCAN_0:
+	LD HL,(CR_BASE_ADDRESS)
+	LD (CR_BASE_ADDRESS_PRE),HL ; HL=CR_NEW_ORIGIN
+	ADD HL,BC ; CR_NEW_ORIGIN + 50H +...
+	LD (CR_BASE_ADDRESS),HL
+	SBC HL,DE ; (CR_NEW_ORIGIN + 50H +...) > CR_NOW_CURSOL_LOCATE ?
+	JP M, CR_2_NEW_SCAN_0 ; DEの方が大きければループ
+	LD HL,(CR_BASE_ADDRESS_PRE) ; HL>DE。50Hを足す一つ前の値をHLに入れる。
+	LD (CR_BASE_ADDRESS),HL
+	LD DE,(CR_BASE_ADDRESS) ; CR後のアドレスをDEに入れる。
+	JR CR_2_END
+;
+;	TOP_VIEWがCR_NOW_CURSOL_LOCATEよりも小さいとき
+;
+CONTINUE_CR_2:
+	LD HL,(TOP_VIEW)
+	LD DE,(CR_NOW_CURSOL_LOCATE)
+	LD BC,50H
+	LD (CR_BASE_ADDRESS),HL
+CR_2_SCAN_1:
+	LD HL,(CR_BASE_ADDRESS)
+	LD (CR_BASE_ADDRESS_PRE),HL
+	ADD HL,BC
+	LD (CR_BASE_ADDRESS),HL
+	SBC HL,DE	; HLが現在のカーソル位置を超えるかチェック
+	JP M,CR_2_SCAN_1
+	LD HL,(CR_BASE_ADDRESS_PRE)
+	LD (CR_BASE_ADDRESS),HL
+	LD DE,(CR_BASE_ADDRESS)
+CR_2_END:
+	POP BC
+	POP HL
+	JP DO_BS_RETURN
+
+CR_2_BOUNDARY_RETURN:
+	LD DE,(CR_BASE_ADDRESS_PRE)
+	JR CR_2_END
+;
+; LINE_FEED 処理
+;
+DO_LF:
+	JP DO_BS_RETURN
+;
+; BACK SPACE 処理
+;
+DO_BS:
+	JP DO_BS_RETURN ; BSの為の復帰点に戻る。
+;
+; スクロール 処理
+;
+DO_SCROLL:
+	RET
+;
+; キースキャン サブルーチン
+;
+KEY_SCAN_LAP:
+	RET
+
+
+;;;
+;;; RAM area
+;;;
+
+	;;
+	;; Work Area
+	;;
+	
+;	ORG	WORK_B
+
+CURSOR_LOCATE:
+	DWFIL 01H
+
+TOP_VIEW:
+	DWFIL 01H
+
+NEED_DO_SCROLL_POINT:
+	DWFIL 01H
+
+CR_BASE_ADDRESS:
+	DWFIL 01H
+
+CR_BASE_ADDRESS_PRE:
+	DWFIL 01H
+
+CR_NOW_CURSOL_LOCATE:
+	DWFIL 01H
+
+CR_NEW_ORIGIN:
+	DWFIL 01H
+
+	END

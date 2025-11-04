@@ -1,0 +1,30 @@
+DMAバンクセレクトは0にすること。
+FDCコントロールポート(0xC5)は0x51(0101 0001)を入れること。
+
+武田さんのエミュレータのハードウェア情報では、0xC5は以下のようになっているが、bit6は1が倍密度のよう。また、ワープロのブート部分でbit4が1だったのでそれにならった。
+
+C5h W FDCの周辺回路
+bit0: ドライブセレクト #1
+bit1: ドライブセレクト #2
+bit2: ドライブセレクト #3
+bit3: ドライブセレクト #4
+bit4: 1=READY？ (アクセス時に1をセット)
+bit5: サイド選択
+bit6: 0=倍密度 1=単密度
+bit7: ??? (OSが制御している)
+
+Set the DMA bank select to 0.
+For the FDC control port (0xC5), input 0x51 (0101 0001).
+
+In Mr. Takeda's emulator hardware information, 0xC5 is described as follows, but bit 6 seems to be 1 for double density. Also, in the boot section of the word processor, bit 4 was 1, so I followed that.
+
+C5h W Peripheral circuit of FDC
+bit0: Drive Select #1
+bit1: Drive Select #2
+bit2: Drive Select #3
+bit3: Drive Select #4
+bit4: 1=READY? (Set to 1 when accessing)
+bit5: Side Select
+bit6: 0=Double Density 1=Single Density
+bit7: ??? (Controlled by the OS)
+
